@@ -79,16 +79,32 @@ option_analysis <- function(resp, key, method = "expert") {
   do.call(rbind, out)
 }
 
-key_check <- function(oa, rho_min = 0.5, prop_min = 0.05) {
+key_check <- function(oa, rho_min = 0.5, prop_min = 0.05, best_check = TRUE) {
+  # Flags an item for expert review when
+  #   (a) the Spearman rho between expert weights and mean rest-scores of the
+  #       options is below rho_min (or cannot be computed),
+  #   (b) any option is chosen by fewer than prop_min of respondents, or
+  #   (c) best_check = TRUE and the keyed-best option does not have the highest
+  #       point-biserial correlation with the rest-score among the options.
   parts <- split(oa, factor(oa$item, levels = unique(oa$item)))
   res <- lapply(parts, function(d) {
     ok  <- !is.na(d$mean_rest)
     rho <- if (sum(ok) >= 3) suppressWarnings(
       cor(d$weight[ok], d$mean_rest[ok], method = "spearman")) else NA_real_
+    best   <- which.max(d$weight)
+    rp     <- d$r_pb
+    others <- rp[-best]
+    if (all(is.na(others))) others <- -Inf
+    best_top <- !(is.na(rp[best]) || rp[best] < max(others, na.rm = TRUE))
+    flag_rho  <- is.na(rho) || rho < rho_min
+    flag_prop <- min(d$prop) < prop_min
+    flag_best <- best_check && !best_top
+    reason <- paste(c(if (flag_rho) "rank order", if (flag_prop) "rare option",
+                      if (flag_best) "best option"), collapse = "; ")
     data.frame(item = d$item[1], rho = round(rho, 2),
-               min_prop = round(min(d$prop), 2),
-               flag = is.na(rho) || rho < rho_min || min(d$prop) < prop_min,
-               stringsAsFactors = FALSE)
+               min_prop = round(min(d$prop), 2), best_top = best_top,
+               flag = flag_rho || flag_prop || flag_best,
+               reason = reason, stringsAsFactors = FALSE)
   })
   out <- do.call(rbind, unname(res))
   rownames(out) <- NULL
@@ -204,8 +220,12 @@ plot_key_check <- function(kc, rho_min = 0.5) {
        main = "Key check per item")
   axis(1, at = seq_len(nrow(kc)), labels = kc$item, las = 2, cex.axis = 0.8)
   abline(h = rho_min, lty = 2); abline(h = 0, col = "grey70")
-  legend("bottomright", bty = "n", pch = 19, col = c("#2c7bb6", "#d7191c"),
-         legend = c("Acceptable", "Needs review"))
+  if (!is.null(kc$best_top)) {
+    nb <- which(!kc$best_top)
+    if (length(nb)) points(nb, kc$rho[nb], pch = 1, cex = 2.2, lwd = 2, col = "#d7191c")
+  }
+  legend("bottomright", bty = "n", pch = c(19, 19, 1), col = c("#2c7bb6", "#d7191c", "#d7191c"),
+         legend = c("Acceptable", "Needs review", "Keyed-best option not top r_pb"))
 }
 
 plot_option_curves <- function(resp, key, items_plot, n_grup = 4) {
@@ -288,7 +308,7 @@ example_ok <- all(file.exists(file.path("example_data",
 
 # ---- 8. User interface ------------------------------------------------------
 ui <- fluidPage(
-  titlePanel("sjtkey: Scoring and Key Evaluation for Situational Judgement Tests"),
+  titlePanel("sjtkey: Scoring and Key Evaluation for Situational Judgment Tests"),
   sidebarLayout(
     sidebarPanel(
       width = 3,
@@ -306,7 +326,8 @@ ui <- fluidPage(
                  "column per option. Ratings: columns expert, item, option, rating.")),
       hr(),
       sliderInput("rho_min", "Spearman rho threshold (key check)",
-                  min = 0, max = 1, value = 0.9, step = 0.05),
+                  min = 0, max = 1, value = 0.5, step = 0.05),
+      checkboxInput("best_check", "Also check that the keyed-best option has the highest r_pb", value = TRUE),
       sliderInput("prop_min", "Minimum option proportion",
                   min = 0, max = 0.2, value = 0.05, step = 0.01),
       hr(),
@@ -367,7 +388,8 @@ server <- function(input, output, session) {
 
   result <- reactive({ x <- d(); compare_keys(x$resp[, x$items], x$key, x$criterion) })
   oa     <- reactive({ x <- d(); option_analysis(x$resp[, x$items], x$key) })
-  kc     <- reactive(key_check(oa(), rho_min = input$rho_min, prop_min = input$prop_min))
+  kc     <- reactive(key_check(oa(), rho_min = input$rho_min, prop_min = input$prop_min,
+                                     best_check = isTRUE(input$best_check)))
 
   output$info <- renderText({
     x <- d()
